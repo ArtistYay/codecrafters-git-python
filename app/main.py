@@ -1,5 +1,6 @@
 import sys
 import os
+<<<<<<< HEAD
 import zlib # importing the zlib library to decompress the file since git automatically zips files with zlib
 import hashlib 
 
@@ -49,6 +50,36 @@ def main():
 
 
       
+=======
+import zlib
+
+def main(): 
+   print("Logs from your program will appear here!", file=sys.stderr)
+    # You can use print statements as follows for debugging, they'll be visible when running tests.
+    # TODO: Uncomment the code below to pass the first stage
+   command = sys.argv[1]
+   if command == "init":
+     os.mkdir(".git")
+     os.mkdir(".git/objects")
+     os.mkdir(".git/refs")
+     with open(".git/HEAD", "w") as f:
+         f.write("ref: refs/heads/main\n")
+     print("Initialized git directory")
+   elif command == 'cat-file':
+      hash = sys.argv[3]
+      folderName = hash[:2]
+      fileName = hash[2:]
+      filePath = f".git/objects/{folderName}/{fileName}"
+      with open(filePath, "rb") as file:
+         data = file.read()
+         alibDecompress = zlib.decompress(data)
+         splitBinary = alibDecompress.split(b"\x00")
+         finalOutput = splitBinary[1].decode()
+         sys.stdout.write(finalOutput)
+   else:
+       raise RuntimeError(f"Unknown command #{command}")
+
+>>>>>>> 92fbb09d71010f428d50504498cb07457e4721f8
 
 if __name__ == "__main__":
-    main()
+   main()
