@@ -43,7 +43,28 @@ def main():
         with open(filePath, "wb") as file: 
             data = file.write(alibCompress) # writes the compressed binary file to the specified file path
         sys.stdout.write(sha1Hash) # outputs hash to the terminal
-        
+
+    elif command == "ls-tree":
+        sha1Hash = sys.argv[3]
+        folderName = sha1Hash[:2]
+        fileName = sha1Hash[2:]
+        filePath = f".git/objects/{folderName}/{fileName}"
+        with open(filePath, "rb") as file:
+            contents = file.read()
+            alibDecompress = zlib.decompress(contents)
+            splitFile = alibDecompress.split(b"\x00", 1)
+            entries = splitFile[1]
+        position = 0
+        while position < len(entries):
+            positionOfnull = entries.index(b"\x00", position)
+            modeAndname = entries[position:positionOfnull]
+            Output = modeAndname.decode()
+            finalOutput = Output.split(" ", 1)
+            name = finalOutput[1]
+            print(name)
+            position = positionOfnull + 1 + 20
+
+
     else:
         raise RuntimeError(f"Unknown command #{command}")
 
