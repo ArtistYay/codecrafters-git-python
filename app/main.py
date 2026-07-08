@@ -9,7 +9,7 @@ def createBlob(fileName): # putting the creating blob from elif command == "hash
     header = f"blob {len(content)}\x00"  # created the header of the file using an f string and encoding it, the header needs to know the length of the cotent so git can know and use a null separator. used .encode() because content is bytes and going to combine them
     encodingHeader = header.encode()  # encoding the header
     combining = encodingHeader + content  # combining the encoded header with the content to hash them together. the hash needs to represent the complete blob object not just the file contents. If two files had the same content but different headers, Git needs to be able to tell them apart. The header includes the type and size, so hashing everything together makes the hash a unique fingerprint for the entire object
-    sha1Hash = hashlib.sha1(combining).hexdigest()  # sha1hash of the content and header and converts the hash into a readable 40-character string of hexadecimal characters.
+    sha1Hash = hashlib.sha1(combining).hexdigest()  # sha1 hash of the content and header and converts the hash into a readable 40-character string of hexadecimal characters.
     alibCompress = zlib.compress(combining)  # compresses the header and content to save disk space
     folderName = sha1Hash[:2]  # gets the folder name which is the first two characters of the hash
     fileName2 = sha1Hash[2:]  # gets the file name which is the hash after the two characters
@@ -101,6 +101,27 @@ def main():
 
     elif command == "write-tree":
         sha1Hash = writeTree(".")
+        sys.stdout.write(sha1Hash)
+
+    elif command == "commit-tree":
+        commitString = (f"tree {sys.argv[2]}\n"
+                        f"parent {sys.argv[4]}\n"
+                        f"author John Doe <john@example.com> 1234567890 +0000\n" #hardcoded
+                        f"committer John Doe <john@example.com> 1234567890 +0000\n" #hardcoded
+                        f"\n"
+                        f"{sys.argv[6]}\n")
+        header = f"commit {len(commitString)}\x00"
+        encodingHeader = header.encode()
+        encodingcommitString = commitString.encode()
+        combining = encodingHeader + encodingcommitString
+        sha1Hash = hashlib.sha1(combining).hexdigest()
+        alibCompress = zlib.compress(combining)
+        folderName = sha1Hash[:2]
+        fileName2 = sha1Hash[2:]
+        os.makedirs(f".git/objects/{folderName}/",exist_ok=True)
+        filePath = f".git/objects/{folderName}/{fileName2}"
+        with open(filePath, "wb") as file:
+            data = file.write(alibCompress)
         sys.stdout.write(sha1Hash)
 
     else:
