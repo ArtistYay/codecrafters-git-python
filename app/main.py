@@ -353,6 +353,7 @@ def main():
 
         for _offset, (typeName, content) in resolved.items():
             writeObject(typeName, content)
+        os.makedirs(".git/refs/heads", exist_ok=True)
         with open(".git/refs/heads/main", "w") as f:
             f.write(headSha + "\n")
 
