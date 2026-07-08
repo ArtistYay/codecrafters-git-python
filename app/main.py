@@ -133,16 +133,239 @@ def main():
         os.mkdir(".git")
         os.mkdir(".git/objects")
         os.mkdir(".git/refs")
-        with open(".git/HEAD","w") as f:
+        with open(".git/HEAD", "w") as f:
             f.write("ref: refs/heads/main\n")
         print("Initialized git directory")
-        request = urllib.request.Request(
-            f"{url}/info/refs?service=git-upload-pack",
-            headers={"Git-Protocol": "version=2"}
-        )
+
+        def pktLine(s):
+            if isinstance(s, str):
+                s = s.encode()
+            return f"{len(s) + 4:04x}".encode() + s
+
+        def readPktLines(data):
+            lines = []
+            idx = 0
+            while idx < len(data):
+                length = int(data[idx:idx + 4], 16)
+                if length == 0:
+                    lines.append(None)
+                    idx += 4
+                else:
+                    lines.append(data[idx + 4:idx + length])
+                    idx += length
+            return lines
+
+        def readVarint(data, idx):
+            result = 0
+            shift = 0
+            while True:
+                byte = data[idx]
+                idx += 1
+                result |= (byte & 0x7f) << shift
+                shift += 7
+                if not (byte & 0x80):
+                    break
+            return result, idx
+
+        def applyDelta(base, delta):
+            idx = 0
+            _sourceSize, idx = readVarint(delta, idx)
+            _targetSize, idx = readVarint(delta, idx)
+            result = bytearray()
+            while idx < len(delta):
+                byte0 = delta[idx]
+                idx += 1
+                if byte0 & 0x80:
+                    offset = 0
+                    size = 0
+                    if byte0 & 0x01: offset |= delta[idx]; idx += 1
+                    if byte0 & 0x02: offset |= delta[idx] << 8; idx += 1
+                    if byte0 & 0x04: offset |= delta[idx] << 16; idx += 1
+                    if byte0 & 0x08: offset |= delta[idx] << 24; idx += 1
+                    if byte0 & 0x10: size |= delta[idx]; idx += 1
+                    if byte0 & 0x20: size |= delta[idx] << 8; idx += 1
+                    if byte0 & 0x40: size |= delta[idx] << 16; idx += 1
+                    if size == 0:
+                        size = 0x10000
+                    result += base[offset:offset + size]
+                elif byte0 != 0:
+                    result += delta[idx:idx + byte0]
+                    idx += byte0
+                else:
+                    raise Exception("invalid delta opcode 0")
+            return bytes(result)
+
+        def writeObject(typeName, content):
+            header = f"{typeName} {len(content)}\x00".encode()
+            store = header + content
+            sha = hashlib.sha1(store).hexdigest()
+            folderName, fileName2 = sha[:2], sha[2:]
+            os.makedirs(f".git/objects/{folderName}", exist_ok=True)
+            filePath = f".git/objects/{folderName}/{fileName2}"
+            if not os.path.exists(filePath):
+                with open(filePath, "wb") as file:
+                    file.write(zlib.compress(store))
+            return sha
+
+        def readObject(sha):
+            folderName, fileName2 = sha[:2], sha[2:]
+            with open(f".git/objects/{folderName}/{fileName2}", "rb") as file:
+                raw = zlib.decompress(file.read())
+            header, content = raw.split(b"\x00", 1)
+            typeName = header.decode().split(" ")[0]
+            return typeName, content
+
+        def checkoutTree(treeSha, path):
+            os.makedirs(path, exist_ok=True)
+            _typeName, content = readObject(treeSha)
+            idx = 0
+            while idx < len(content):
+                spaceIdx = content.index(b" ", idx)
+                mode = content[idx:spaceIdx].decode()
+                nullIdx = content.index(b"\x00", spaceIdx)
+                name = content[spaceIdx + 1:nullIdx].decode()
+                sha = content[nullIdx + 1:nullIdx + 21].hex()
+                idx = nullIdx + 21
+                fullPath = os.path.join(path, name)
+                if mode == "40000":
+                    checkoutTree(sha, fullPath)
+                else:
+                    _t, blobContent = readObject(sha)
+                    with open(fullPath, "wb") as file:
+                        file.write(blobContent)
+                    if mode == "100755":
+                        os.chmod(fullPath, 0o755)
+
+        # 1. Discover refs (protocol v0)
+
+        request = urllib.request.Request(f"{url}/info/refs?service=git-upload-pack")
         with urllib.request.urlopen(request) as response:
             data = response.read()
-            print(data, file=sys.stderr)
+        lines = readPktLines(data)
+        headSha = None
+        for line in lines[2:]:
+            if line is None:
+                continue
+            line = line.rstrip(b"\n")
+            if b"\x00" in line:
+                line = line.split(b"\x00")[0]
+            sha, ref = line.split(b" ", 1)
+            if ref == b"HEAD":
+                headSha = sha.decode()
+                break
+
+        # 2. Request the pack
+
+        body = pktLine(f"want {headSha} side-band-64k ofs-delta\n") + b"0000" + pktLine("done\n")
+        request = urllib.request.Request(
+            f"{url}/git-upload-pack",
+            data=body,
+            headers={
+                "Content-Type": "application/x-git-upload-pack-request",
+                "Accept": "application/x-git-upload-pack-result",
+            },
+        )
+
+        with urllib.request.urlopen(request) as response:
+            packResponse = response.read()
+        packData = bytearray()
+        for line in readPktLines(packResponse):
+            if line is None or line == b"NAK\n" or line.startswith(b"ACK"):
+                continue
+            band, payload = line[0], line[1:]
+            if band == 1:
+                packData += payload
+            elif band == 3:
+                raise Exception(f"git server error: {payload!r}")
+        packData = bytes(packData)
+
+        # 3. Parse the packfile
+
+        assert packData[0:4] == b"PACK"
+        numObjects = int.from_bytes(packData[8:12], "big")
+        idx = 12
+        rawObjects = []
+        for _ in range(numObjects):
+            startOffset = idx
+            byte0 = packData[idx];
+            idx += 1
+            objType = (byte0 >> 4) & 0x7
+            while byte0 & 0x80:
+                byte0 = packData[idx];
+                idx += 1
+            baseOffset = None
+            baseSha = None
+            if objType == 6:  # ofs-delta
+                byte0 = packData[idx];
+                idx += 1
+                offset = byte0 & 0x7f
+                while byte0 & 0x80:
+                    byte0 = packData[idx];
+                    idx += 1
+                    offset = ((offset + 1) << 7) | (byte0 & 0x7f)
+                baseOffset = startOffset - offset
+
+            elif objType == 7:  # ref-delta
+                baseSha = packData[idx:idx + 20].hex()
+                idx += 20
+            decompressor = zlib.decompressobj()
+            content = decompressor.decompress(packData[idx:])
+            consumed = len(packData[idx:]) - len(decompressor.unused_data)
+            idx += consumed
+            rawObjects.append((startOffset, objType, content, baseOffset, baseSha))
+
+        # 4. Resolve deltas and write all objects
+
+        typeNames = {1: "commit", 2: "tree", 3: "blob", 4: "tag"}
+        resolved = {}
+        shaByValue = {}
+        remaining = []
+        for obj in rawObjects:
+            offset, objType, content, baseOffset, baseSha = obj
+            if objType in typeNames:
+                typeName = typeNames[objType]
+                resolved[offset] = (typeName, content)
+                header = f"{typeName} {len(content)}\x00".encode()
+                shaByValue[hashlib.sha1(header + content).hexdigest()] = offset
+            else:
+                remaining.append(obj)
+        progress = True
+        while remaining and progress:
+            progress = False
+            stillRemaining = []
+            for obj in remaining:
+                offset, objType, content, baseOffset, baseSha = obj
+                baseOff = None
+                if objType == 6 and baseOffset in resolved:
+                    baseOff = baseOffset
+                elif objType == 7 and baseSha in shaByValue:
+                    baseOff = shaByValue[baseSha]
+                if baseOff is not None:
+                    baseType, baseContent = resolved[baseOff]
+                    newContent = applyDelta(baseContent, content)
+                    resolved[offset] = (baseType, newContent)
+                    header = f"{baseType} {len(newContent)}\x00".encode()
+                    shaByValue[hashlib.sha1(header + newContent).hexdigest()] = offset
+                    progress = True
+                else:
+                    stillRemaining.append(obj)
+            remaining = stillRemaining
+
+        for _offset, (typeName, content) in resolved.items():
+            writeObject(typeName, content)
+        with open(".git/refs/heads/main", "w") as f:
+            f.write(headSha + "\n")
+
+        # 5. Check out the working tree
+
+        _commitType, commitContent = readObject(headSha)
+        treeSha = None
+        for line in commitContent.decode().split("\n"):
+            if line.startswith("tree "):
+                treeSha = line[5:].strip()
+                break
+        checkoutTree(treeSha, ".")
+        print(f"Cloned into {destinationDir}")
 
     else:
         raise RuntimeError(f"Unknown command #{command}")
