@@ -2,6 +2,7 @@ import sys
 import os
 import zlib # importing the zlib library to decompress the file since git automatically zips files with zlib
 import hashlib
+import requests
 
 def createBlob(fileName): # putting the creating blob from elif command == "hash-object" into a function.
     with open(fileName, "rb") as file:
@@ -123,6 +124,23 @@ def main():
         with open(filePath, "wb") as file:
             data = file.write(alibCompress)
         sys.stdout.write(sha1Hash)
+
+    elif command == "clone":
+        url = sys.argv[2]
+        destinationDir = sys.argv[3]
+        os.mkdir(destinationDir)
+        os.chdir(destinationDir)
+        os.mkdir(".git")
+        os.mkdir(".git/objects")
+        os.mkdir(".git/refs")
+        with open(".git/HEAD","w") as f:
+            f.write("ref: refs/heads/main\n")
+        print("Initialized git directory")
+        headers = {
+            "Git-Protocol": "version=2"
+        }
+        response = requests.get(f"{url}/info/refs?service=git-upload-pack", headers=headers)
+        print(response.content)
 
     else:
         raise RuntimeError(f"Unknown command #{command}")
