@@ -2,7 +2,7 @@ import sys
 import os
 import zlib # importing the zlib library to decompress the file since git automatically zips files with zlib
 import hashlib
-import requests
+import urllib.request
 
 def createBlob(fileName): # putting the creating blob from elif command == "hash-object" into a function.
     with open(fileName, "rb") as file:
@@ -136,11 +136,13 @@ def main():
         with open(".git/HEAD","w") as f:
             f.write("ref: refs/heads/main\n")
         print("Initialized git directory")
-        headers = {
-            "Git-Protocol": "version=2"
-        }
-        response = requests.get(f"{url}/info/refs?service=git-upload-pack", headers=headers)
-        print(response.content)
+        request = urllib.request.Request(
+            f"{url}/info/refs?service=git-upload-pack",
+            headers={"Git-Protocol": "version=2"}
+        )
+        with urllib.request.urlopen(request) as response:
+            data = response.read()
+            print(data, file=sys.stderr)
 
     else:
         raise RuntimeError(f"Unknown command #{command}")
